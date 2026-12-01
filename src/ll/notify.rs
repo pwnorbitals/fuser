@@ -121,6 +121,15 @@ impl<'a> Notification<'a> {
         Self::Bare(NotificationBuf::new())
     }
 
+    pub(crate) fn new_prune(nodes: &'a [u64]) -> Result<Self, TryFromIntError> {
+        let r = abi::fuse_notify_prune_out {
+            count: nodes.len().try_into()?,
+            padding: 0,
+            spare: 0,
+        };
+        Ok(Self::from_struct_with_data(&r, nodes.as_bytes()))
+    }
+
     pub(crate) fn new_poll(kh: PollHandle) -> Self {
         let r = abi::fuse_notify_poll_wakeup_out { kh: kh.0 };
         Self::from_struct(&r)
@@ -242,6 +251,26 @@ mod test {
             .unwrap();
         let expected = vec![
             0x10, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ];
+        assert_eq!(n, expected);
+    }
+
+    /// The kernel rejects the notification unless its length is exactly the header plus
+    /// `count` node ids.
+    #[test]
+    fn prune() {
+        let n = Notification::new_prune(&[0x42, 0x43])
+            .unwrap()
+            .with_iovec(abi::fuse_notify_code::FUSE_NOTIFY_PRUNE, ioslice_to_vec)
+            .unwrap();
+        let expected = vec![
+            // len 48, code 9, unique 0
+            0x30, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, // count, padding
+            0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // spare
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // node ids
+            0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x43, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00,
         ];
         assert_eq!(n, expected);

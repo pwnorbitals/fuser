@@ -21,6 +21,9 @@ New features:
   default implementation still forwards them to
 * Support mounting with macFUSE's FSKit backend, which needs no kernel extension, with the
   `backend=fskit` mount option (macFUSE 5.3.3 or later)
+* Add `Notifier::prune()` to have the kernel drop the cached directory entries of inodes that
+  nothing uses, while entries in use stay attached (`FUSE_NOTIFY_PRUNE`, Linux 6.18)
+* Report ABI 7.45 to the kernel on non-macOS platforms, up from 7.44
 
 Bug fixes:
 * Fix a read of uninitialized memory when mounting through `fusermount`, reported by

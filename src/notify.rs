@@ -12,6 +12,7 @@ use crate::ll::fuse_abi::FUSE_EXPIRE_ONLY;
 use crate::ll::fuse_abi::FUSE_KERNEL_MINOR_VERSION;
 use crate::ll::fuse_abi::FUSE_KERNEL_VERSION;
 use crate::ll::fuse_abi::FUSE_NOTIFY_INC_EPOCH_VERSION;
+use crate::ll::fuse_abi::FUSE_NOTIFY_PRUNE_VERSION;
 use crate::ll::fuse_abi::fuse_notify_code as notify_code;
 use crate::ll::notify::Notification;
 
@@ -164,6 +165,34 @@ impl Notifier {
         self.send(notify_code::FUSE_NOTIFY_INC_EPOCH, &notif)
     }
 
+    /// Ask the kernel to drop the cached directory entries of the given inodes that nothing
+    /// is using, as it would under memory pressure.
+    ///
+    /// An entry in use, by an open file or a working directory for instance, stays cached and
+    /// attached, where [`inval_entry()`](Self::inval_entry) unhashes it even then. So does a
+    /// directory's entry while it has cached children, but dropping an entry also drops those
+    /// of its ancestors it leaves unused, listed or not. An inode whose last entry goes is then
+    /// forgotten as usual, unless something else holds it. Inodes the kernel does not have are
+    /// skipped.
+    ///
+    /// # Errors
+    /// Returns `ENOTSUP` if the connection settled on an ABI older than 7.45, which has no
+    /// case for this notification, for the reason given on [`inc_epoch()`](Self::inc_epoch).
+    /// Returns an error if the notification data is too large.
+    /// Returns an error if the kernel rejects the notification.
+    pub fn prune(&self, nodes: &[INodeNo]) -> io::Result<()> {
+        // None before init has run, which is also a connection nothing can be sent on yet
+        if self
+            .negotiated_abi()
+            .is_none_or(|v| v < FUSE_NOTIFY_PRUNE_VERSION)
+        {
+            return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+        }
+        let nodes: Vec<u64> = nodes.iter().map(|node| node.0).collect();
+        let notif = Notification::new_prune(&nodes).map_err(Self::too_big_err)?;
+        self.send(notify_code::FUSE_NOTIFY_PRUNE, &notif)
+    }
+
     /// What the connection actually speaks: the lower of what the kernel offered during init
     /// and what this crate replied with.
     ///
@@ -305,6 +334,30 @@ mod test {
         for abi in [Version(7, 44), Version(7, 45), Version(7, 99)] {
             let sent = notifier_with_abi(InitFlags::empty(), Some(abi))
                 .inc_epoch()
+                .is_ok();
+            assert_eq!(sent, this_crate_reaches_it, "{abi:?}");
+        }
+    }
+
+    /// Pruning keys on the ABI version too, one minor version later than the epoch.
+    #[test]
+    fn prune_refused_below_its_abi_version() {
+        for abi in [None, Some(Version(7, 44)), Some(Version(7, 6))] {
+            let err = notifier_with_abi(InitFlags::all(), abi)
+                .prune(&[INodeNo::ROOT])
+                .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::ENOTSUP), "{abi:?}");
+        }
+    }
+
+    /// As with the epoch, this crate's reply has to reach 7.45 as well as the kernel's offer.
+    #[test]
+    fn prune_sent_only_when_this_crate_reports_its_abi_version() {
+        let reported = Version(FUSE_KERNEL_VERSION, FUSE_KERNEL_MINOR_VERSION);
+        let this_crate_reaches_it = reported >= FUSE_NOTIFY_PRUNE_VERSION;
+        for abi in [Version(7, 45), Version(7, 46), Version(7, 99)] {
+            let sent = notifier_with_abi(InitFlags::empty(), Some(abi))
+                .prune(&[INodeNo::ROOT, INodeNo(2)])
                 .is_ok();
             assert_eq!(sent, this_crate_reaches_it, "{abi:?}");
         }
